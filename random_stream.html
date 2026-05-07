@@ -1,0 +1,287 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<title>random glitch stream</title>
+<style>
+  html, body { margin:0; height:100%; background:#000; overflow:hidden; }
+
+  .layer {
+    position: fixed; inset: 0;
+    width: 100vw; height: 100vh;
+    object-fit: cover;
+    opacity: 0;
+    background: #000;
+    transition: opacity var(--fade-ms, 0ms) ease-in-out, filter .2s, transform .2s;
+  }
+  .layer.show { opacity: 1; }
+  body.fade { --fade-ms: 900ms; }
+
+  /* glitch */
+  @keyframes glitch {
+    0%   { filter: none }
+    20%  { filter: hue-rotate(45deg) contrast(2); transform: scale(1.02) }
+    40%  { filter: hue-rotate(-45deg) brightness(1.5) }
+    60%  { filter: invert(1) contrast(.6); transform: scale(.98) }
+    80%  { filter: none }
+  }
+  .rgbshift { mix-blend-mode: screen; animation: rgb .4s infinite }
+  @keyframes rgb {
+    0%{ transform:translate(0,0) } 25%{ transform:translate(-3px,2px) }
+    50%{ transform:translate(3px,-1px) } 75%{ transform:translate(-2px,-3px) }
+    100%{ transform:translate(0,0) }
+  }
+
+  #fx {
+    position: fixed; inset: 0;
+    width: 100vw; height: 100vh;
+    pointer-events: none;
+    mix-blend-mode: screen;
+    opacity: 0;
+    image-rendering: pixelated;
+    transition: opacity 1.4s ease-in-out;
+  }
+
+  #boot { position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
+          color:#0f0; font:1.4em monospace; background:#000; }
+
+  .hud {
+    position: fixed; left:12px; bottom:12px;
+    background: rgba(0,0,0,.5); color:#fff;
+    font: 12px/1.4 system-ui, sans-serif;
+    padding: 8px 10px; border-radius: 8px; user-select: none;
+    transition: opacity .5s;
+  }
+  .hud.hidden { opacity: 0; pointer-events: none }
+  .hud button, .hud input {
+    font: inherit; margin-right: 6px; background:#111; color:#fff;
+    border:1px solid #333; border-radius:6px; padding:4px 8px;
+  }
+</style>
+</head>
+<body>
+  <div id="boot">…</div>
+
+  <img id="imgA" class="layer" alt="" referrerpolicy="no-referrer">
+  <img id="imgB" class="layer" alt="" referrerpolicy="no-referrer">
+
+  <video id="vidA" class="layer" muted playsinline loop preload="auto"></video>
+  <video id="vidB" class="layer" muted playsinline loop preload="auto"></video>
+
+  <canvas id="fx" width="360" height="200"></canvas>
+
+  <div class="hud" id="hud">
+    <label>themes:
+      <input id="themesIn" type="text" value="termites, grid, wires, static, dust" placeholder="komma getrennt" style="width:240px">
+    </label>
+    <button id="bFade">crossfade: aus</button>
+    <button id="bFr">fractal: an</button>
+    <button id="bVid">video: an</button>
+    <label>speed:
+      <input id="speed" type="number" min=".1" max="5" step=".1" value="0.5" style="width:60px">
+    </label>
+    <span style="opacity:.6"> [m hud] [g fade] [f fractal] [v video] [space pause]</span>
+  </div>
+
+<script>
+// quick & dirty image stream / flicker thing
+// stable video samples (google sample bucket + w3.org)
+const VIDEOS = [
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerJoyrides.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerEscapes.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerFun.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerMeltdowns.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/VolkswagenGTIReview.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WeAreGoingOnBullrun.mp4",
+  "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/WhatCarCanYouGetForAGrand.mp4",
+  "https://media.w3.org/2010/05/sintel/trailer.mp4",
+  "https://media.w3.org/2010/05/bunny/trailer.mp4"
+];
+
+let topics = ["termites","grid","wires","static","dust"];
+let useFade = false, useFractal = true, useVideo = true;
+let active = null, paused = false, lastVid = null, t = null;
+
+const $ = id => document.getElementById(id);
+const imgA = $('imgA'), imgB = $('imgB'), vidA = $('vidA'), vidB = $('vidB');
+const fx = $('fx'), fctx = fx.getContext('2d');
+const hud = $('hud'), boot = $('boot');
+const themesIn = $('themesIn'), speedIn = $('speed');
+const bFade = $('bFade'), bFr = $('bFr'), bVid = $('bVid');
+
+const pick = a => a[Math.floor(Math.random()*a.length)];
+
+function imgUrl() {
+  const t = topics.length ? pick(topics) : 'abstract';
+  const seed = Date.now() + '_' + Math.floor(Math.random()*1e9);
+  // 90% loremflickr, 10% picsum (für etwas variation)
+  return Math.random() < 0.9
+    ? `https://loremflickr.com/1920/1080/${encodeURIComponent(t)}?lock=${seed}`
+    : `https://picsum.photos/seed/${seed}/1920/1080`;
+}
+
+function vidUrl() {
+  let u, n = 0;
+  do { u = pick(VIDEOS); } while (u === lastVid && ++n < 5);
+  lastVid = u;
+  return u;
+}
+
+// kleiner pool damit der nächste swap nicht erst laden muss
+const pool = [];
+function preload(url) {
+  return new Promise((ok, no) => {
+    const i = new Image();
+    i.referrerPolicy = 'no-referrer';
+    i.onload = () => ok(url);
+    i.onerror = no;
+    i.src = url;
+  });
+}
+async function fillPool() {
+  while (pool.length < 8) {
+    try { pool.push(await preload(imgUrl())); } catch {}
+  }
+}
+
+function maybeGlitch(el) {
+  if (Math.random() < 0.15) {
+    el.style.animation = 'glitch .6s';
+    setTimeout(() => el.style.animation = '', 600);
+  }
+  if (Math.random() < 0.08) {
+    el.classList.add('rgbshift');
+    setTimeout(() => el.classList.remove('rgbshift'), 400);
+  }
+}
+
+function show(el) {
+  for (const x of [imgA, imgB, vidA, vidB]) {
+    if (x !== el) {
+      x.classList.remove('show');
+      if (x.tagName === 'VIDEO') { try { x.pause(); } catch {} }
+    }
+  }
+  el.classList.add('show');
+  active = el;
+}
+
+function nextImg() {
+  const tgt = active === imgA ? imgB : imgA;
+  tgt.src = pool.shift() || imgUrl();
+  fillPool();
+  maybeGlitch(tgt);
+  show(tgt);
+}
+
+async function nextVid() {
+  const tgt = active === vidA ? vidB : vidA;
+  tgt.muted = true;
+  tgt.src = vidUrl();
+  try { await tgt.play(); } catch { return nextImg(); }  // wenns nicht klappt -> bild
+  if (isFinite(tgt.duration)) tgt.currentTime = Math.random() * Math.max(0, tgt.duration - 1);
+  maybeGlitch(tgt);
+  show(tgt);
+}
+
+async function step() {
+  if (useVideo && Math.random() < 0.18) await nextVid();
+  else nextImg();
+}
+
+function tick() {
+  clearTimeout(t);
+  if (paused) return;
+  const base = Math.max(0.1, parseFloat(speedIn.value) || 0.5);
+  const wait = base * 1000 * (0.6 + Math.random() * 0.8);
+  t = setTimeout(async () => { await step(); tick(); }, wait);
+}
+
+// fractal (julia) 
+function hsv(h, s, v) {
+  const f = (n, k = (n + h/60) % 6) => v - v*s*Math.max(Math.min(k, 4-k, 1), 0);
+  return [f(5)*255|0, f(3)*255|0, f(1)*255|0];
+}
+let frT = 0;
+function frFrame(ts) {
+  const W = fx.width, H = fx.height;
+  const cr = Math.cos(ts * 0.0007) * 0.7885;
+  const ci = Math.sin(ts * 0.0009) * 0.615;
+  const it = 60, zoom = 1.5, ar = W/H;
+  const im = fctx.createImageData(W, H), d = im.data;
+  let p = 0;
+  for (let j = 0; j < H; j++) {
+    const y0 = -zoom + (j/(H-1)) * zoom * 2;
+    for (let i = 0; i < W; i++) {
+      const x0 = -zoom*ar + (i/(W-1)) * zoom*ar*2;
+      let x = x0, y = y0, n = 0;
+      while (x*x + y*y < 4 && n < it) {
+        const xt = x*x - y*y + cr;
+        y = 2*x*y + ci; x = xt; n++;
+      }
+      const k = n === it ? 0 : n + 1 - Math.log(Math.log2(x*x + y*y));
+      const [r, g, b] = hsv((200 + k*6 + ts*0.02) % 360, 0.7, n === it ? 0 : 0.95);
+      d[p++] = r; d[p++] = g; d[p++] = b; d[p++] = 255;
+    }
+  }
+  fctx.putImageData(im, 0, 0);
+}
+function frLoop(ts) {
+  frT = ts || frT + 16;
+  if (useFractal) frFrame(frT);
+  requestAnimationFrame(frLoop);
+}
+function frFade() {
+  if (!useFractal) { fx.style.opacity = 0; setTimeout(frFade, 1200); return; }
+  fx.style.opacity = (Math.random() < 0.5 ? 0 : 0.1 + Math.random()*0.3).toFixed(2);
+  setTimeout(frFade, 600 + Math.random()*2600);
+}
+
+// hud
+themesIn.addEventListener('input', () => {
+  const v = themesIn.value.split(',').map(s => s.trim()).filter(Boolean);
+  if (v.length) topics = v;
+});
+bFade.onclick = () => { useFade = !useFade; document.body.classList.toggle('fade', useFade); bFade.textContent = 'crossfade: ' + (useFade ? 'an' : 'aus'); };
+bFr.onclick = () => { useFractal = !useFractal; bFr.textContent = 'fractal: ' + (useFractal ? 'an' : 'aus'); if (!useFractal) fx.style.opacity = 0; };
+bVid.onclick = () => { useVideo = !useVideo; bVid.textContent = 'video: ' + (useVideo ? 'an' : 'aus'); };
+
+document.addEventListener('keydown', e => {
+  if (document.activeElement === themesIn) return;
+  if (e.key === ' ') { e.preventDefault(); paused = !paused; if (!paused) tick(); else clearTimeout(t); }
+  else if (e.key === 'g') bFade.onclick();
+  else if (e.key === 'f') bFr.onclick();
+  else if (e.key === 'v') bVid.onclick();
+  else if (e.key === 'm') hud.classList.toggle('hidden');
+});
+
+// erste geste -> autoplay-policy unlocken
+['pointerdown','keydown','touchstart'].forEach(ev =>
+  window.addEventListener(ev, () => {
+    if (active?.tagName === 'VIDEO') active.play().catch(()=>{});
+  }, { once: true })
+);
+
+// pause beim tab-wechsel
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { paused = true; clearTimeout(t); [vidA, vidB].forEach(v => { try { v.pause(); } catch {} }); }
+  else { paused = false; if (active?.tagName === 'VIDEO') active.play().catch(()=>{}); tick(); }
+});
+
+// los gehts
+(async () => {
+  await fillPool();
+  boot.remove();
+  await step();
+  tick();
+  requestAnimationFrame(frLoop);
+  frFade();
+})();
+</script>
+</body>
+</html>
